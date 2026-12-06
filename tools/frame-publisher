@@ -1,0 +1,10 @@
+#!/bin/sh
+# frame-publisher OUT_DIR PNG: convert OUT_DIR/fb0.raw to PNG each time fb0.seq changes.
+# kobo-emu runs one per device when a screen PNG target is configured (the Herdr panel).
+D="$(cd "$(dirname "$0")" && pwd)"; OUT=$1; PNG=$2; last=""
+while sleep 0.5; do
+  cur=$(cat "$OUT/fb0.seq" 2>/dev/null) || continue
+  [ "$cur" = "$last" ] && continue; last=$cur
+  set -- $cur
+  python3 -I "$D/fb2png.py" "$OUT/fb0.raw" "$PNG.tmp.png" "$2" "$3" 0 2>/dev/null && mv -f "$PNG.tmp.png" "$PNG"
+done

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# kobo-emu: run Kobo programs against real Kobo firmware userland in Docker, with a fake
+# e-ink framebuffer and touch panel. Device profile: Kobo Libra Colour (monza, MT8113T),
+# firmware 4.46.23852. Run ./setup.sh once first.
+#
+#   kobo-emu start [opts] PROGRAM [ARGS...]   run an armv7 program (static or linked against
+#                                             the firmware's libs); it is copied to /app
+#       --name NAME      container name (default kobo-emu); every command takes --name
+#       --onboard DIR    copy DIR's contents into /mnt/onboard (the user storage partition)
+#       --sample DIR     put a real CC BY sample comic (Pepper&Carrot ep. 1) at /mnt/onboard/DIR
+#       --env K=V        extra environment (repeatable)
+#   kobo-emu tap X Y                    tap a portrait screen pixel (1264x1680); waits for a frame
+#   kobo-emu swipe X1 Y1 X2 Y2
+#   kobo-emu shot OUT.png               current screen as PNG
+#   kobo-emu frame                      current frame number (0 = nothing drawn yet)
+#   kobo-emu exec CMD...                run a shell command inside the device
+#   kobo-emu log | stop
+# Env: KOBO_EMU_OUT=dir     where frames land (fb0.raw + fb0.seq); default .build/out/NAME
+#      KOBO_EMU_SCREEN=png  also publish every frame as this PNG. Defaults to the Herdr
+#                           panel (~/.config/herdr-app/mods/kobo-screen/screen.png) when
+#                           herdr/install.sh has been run; set it empty to turn that off.
+set -euo pipefail
+D="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+IMG=${KOBO_IMAGE:-kobo-libra-colour:4.46}
+NAME=kobo-emu
+cmd=${1:-help}; shift || true
+ARGS=(); ONBOARD="" SAMPLE="" ENVS=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --name) NAME=$2; shift 2;;
+    --onboard) ONBOARD=$2; shift 2;;
+    --sample) SAMPLE=$2; shift 2;;
+    --env) ENVS+=(-e "$2"); shift 2;;
+    --) shift; ARGS+=("$@"); break;;
+    *) ARGS+=("$1"); shift;;
+  esac
+done
+OUT=${KOBO_EMU_OUT:-$D/.build/out/$NAME}; W="$D/.build/work/$NAME"; mkdir -p "$OUT"
+HERDR_PNG=${HERDR_CONFIG:-$HOME/.config/herdr-app}/mods/kobo-screen/screen.png
+SCREEN=${KOBO_EMU_SCREEN-$( [ -d "$(dirname "$HERDR_PNG")" ] && echo "$HERDR_PNG" )}
+mkdir -p "$D/.build/work"; PUB="$D/.build/work/$NAME.publisher.pid"
+stop_publisher() { [ -f "$PUB" ] && kill "$(cat "$PUB")" 2>/dev/null; rm -f "$PUB"; }
+seq_now() { cut -d' ' -f1 "$OUT/fb0.seq" 2>/dev/null || echo 0; }
+wait_frame() {
+  local i=0; until [ "$(seq_now)" != "$1" ] || [ $i -ge "${2:-30}" ]; do sleep 1; i=$((i+1)); done
+  if [ "$(seq_now)" != "$1" ]; then echo "frame $(seq_now)"; else echo "no new frame after ${2:-30}s"; fi; }
+case $cmd in
+start)
+  [ -x "$D/.build/qemu-arm-fakedev" ] && docker image inspect "$IMG" >/dev/null 2>&1 || { echo "run $D/setup.sh first"; exit 1; }
+  [ ${#ARGS[@]} -gt 0 ] && [ -f "${ARGS[0]}" ] || { echo "usage: kobo-emu start [opts] PROGRAM [ARGS...]"; exit 1; }
+  PROG=$(cd "$(dirname "${ARGS[0]}")" && pwd)/$(basename "${ARGS[0]}")
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  # Copy rather than bind-mount: Docker VMs (colima, Docker Desktop) often share only
+  # some host folders, and an unshared path mounts as an empty directory.
+  rm -rf "$W"; mkdir -p "$W/onboard" "$W/app"; cp "$PROG" "$W/app/"
+  [ -n "$ONBOARD" ] && cp -R "$ONBOARD"/. "$W/onboard/"
+  [ -n "$SAMPLE" ] && python3 -I "$D/tools/make-sample-cbz.py" "$W/onboard/$SAMPLE" >/dev/null
+  rm -f "$OUT/fb0.raw" "$OUT/fb0.seq"
+  stop_publisher
+  if [ -n "$SCREEN" ]; then nohup "$D/tools/frame-publisher" "$OUT" "$SCREEN" >/dev/null 2>&1 & echo $! > "$PUB"; fi
+  docker run -d --name "$NAME" --label kobo-emu=1 --platform linux/arm/v7 "${ENVS[@]}" \
+    -v "$W/app":/app:ro -v "$W/onboard":/seed:ro -v "$D/.build":/qemu:ro -v "$OUT":/out \
+    "$IMG" /bin/busybox sh -c '
+      mkdir -p /tmp /dev/input /mnt/onboard && cp -r /seed/. /mnt/onboard/
+      dd if=/dev/zero of=/dev/fb0 bs=1264 count=6720 2>/dev/null
+      mkfifo /dev/input/event1
+      /bin/busybox sh -c "exec 3<>/dev/input/event1; exec sleep 2147483647" &
+      export PRODUCT=${PRODUCT:-monza} PLATFORM=${PLATFORM:-mt8113t-ntx}
+      export QEMU_FAKEFB=/dev/fb0 QEMU_FAKEINPUT=/dev/input/event1 QEMU_FAKEFB_OUT=/out
+      /qemu/qemu-arm-fakedev "$@"
+      echo "[kobo-emu] program exited with status $?"' sh "/app/$(basename "$PROG")" "${ARGS[@]:1}" >/dev/null
+  r=$(wait_frame 0 120)
+  if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ]; then
+    echo "$NAME exited:"; docker logs "$NAME" 2>&1 | tail -20; exit 1; fi
+  echo "started $NAME; first $r";;
+tap|swipe)
+  [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ] || { echo "$NAME is not running"; exit 1; }
+  s=$(seq_now)
+  python3 -I "$D/tools/touch-events.py" "$cmd" "${ARGS[@]}" | docker exec -i "$NAME" /bin/busybox sh -c 'cat > /dev/input/event1'
+  wait_frame "$s";;
+shot) python3 -I "$D/tools/fb2png.py" "$OUT/fb0.raw" "${ARGS[0]:?usage: kobo-emu shot OUT.png}" 1264 1680 0 && echo "${ARGS[0]}";;
+frame) seq_now;;
+exec) docker exec "$NAME" /bin/busybox sh -c "${ARGS[*]}";;
+log) docker logs "$NAME" 2>&1 | tail -40;;
+stop) docker rm -f "$NAME" >/dev/null 2>&1; stop_publisher; echo stopped;;
+*) sed -n 2,22p "$0"; exit 1;;
+esac
