@@ -7,10 +7,13 @@ framebuffer and touch panel. See README.md. To drive a device, use the `kobo-emu
 ## Setup
 
 ```sh
-./setup.sh path/to/kobo-update-4.46.23852.zip   # binfmt, image kobo-libra-colour:4.46, .build/qemu-arm-fakedev
+./setup.sh path/to/kobo-update-4.46.23852.zip   # binfmt, image $KOBO_IMAGE (+ -base), .build/qemu-arm-fakedev
 herdr/install.sh                                # optional: Herdr panel
-./kobo-emu start --sample Comics PROGRAM ARGS...
+./kobo-emu start --sample Comics PROGRAM ARGS... # options before PROGRAM; its args pass through
 ```
+
+`KOBO_IMAGE` defaults to `kobo-libra-colour:4.46`. After editing
+`qemu-fakedev/fakedev.c.inc`, delete `.build/qemu-arm-fakedev` and re-run `./setup.sh`.
 
 ## Rules
 

@@ -6,11 +6,14 @@ description: Run a Kobo program in the emulated Kobo Libra Colour (real firmware
 # Driving the emulated Kobo
 
 1. **Setup, once per machine.** If `.build/qemu-arm-fakedev` is missing or
-   `docker image inspect kobo-libra-colour:4.46` fails, run `./setup.sh <firmware zip>`.
+   `docker image inspect "${KOBO_IMAGE:-kobo-libra-colour:4.46}"` fails, run
+   `./setup.sh <firmware zip>`.
    With no firmware zip available, stop and ask the user for its path. Never download
    Kobo firmware into a repo or commit it.
 2. **Start.** Run `./kobo-emu start [--name N] [--sample DIR | --onboard DIR] [--env K=V] PROGRAM ARGS...`
    and wait for `first frame N`. If it prints `exited:`, read the log it shows.
+   Options go before `PROGRAM`; everything after it goes to the program. For other
+   commands put `--name N` before the positional arguments too: `./kobo-emu tap --name N X Y`.
 3. **Drive one step at a time.**
    - Run `./kobo-emu tap X Y` in portrait pixels (1264x1680).
    - Then run `./kobo-emu shot <scratch dir>/stepN.png` and look at the image before
@@ -20,7 +23,7 @@ description: Run a Kobo program in the emulated Kobo Libra Colour (real firmware
      blindly.
 4. **Report** each step with its screenshot. State which results the emulator can't
    speak to (kernel, radios, suspend, waveforms, speed; see README "Fidelity").
-5. Run `./kobo-emu stop`.
+5. Run `./kobo-emu stop` (with the same `--name N`).
 
 The Herdr panel (`herdr/install.sh`) shows the screen live. Don't switch the user's
 Herdr layout, space or focus to show it: they open the panel themselves.

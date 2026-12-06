@@ -1,5 +1,5 @@
 # Kobo Libra Colour (monza) firmware userland as an armv7 image.
-# Base: KoboRoot.tgz imported by emulator/setup.sh. KoboRoot.tgz is an overlay, not a
+# Base: KoboRoot.tgz imported by setup.sh. KoboRoot.tgz is an overlay, not a
 # full rootfs: it lacks the base partition's soname symlinks and glibc loader link,
 # which soname-links.txt restores (generated from each library's SONAME).
 ARG BASE

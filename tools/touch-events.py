@@ -23,7 +23,13 @@ def up():
 W, H, MAXX, MAXY = 1264, 1680, 1263, 1679
 def raw(sx, sy):
     return MAXX - round(sy * MAXX / (H - 1)), round(sx * MAXY / (W - 1))
+USAGE = "usage: touch-events.py tap X Y | swipe X1 Y1 X2 Y2"
 a = sys.argv[1:]
+if not a or a[0] not in ("tap", "swipe") or len(a) != {"tap": 3, "swipe": 5}[a[0]] \
+        or not all(v.isdigit() for v in a[1:]):
+    sys.exit(USAGE)
+if any(int(v) >= (W if i % 2 == 0 else H) for i, v in enumerate(a[1:])):
+    sys.exit(f"{USAGE}  (X < {W}, Y < {H})")
 tid = int(time.time()) % 60000
 if a[0] == "tap":
     x, y = raw(int(a[1]), int(a[2])); down(x, y, tid); time.sleep(0.08); up()

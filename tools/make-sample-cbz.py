@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a real, redistributable manga sample for the emulator: Pepper&Carrot
+"""Build a real, redistributable comic sample for the emulator: Pepper&Carrot
 episode 1 by David Revoy (CC BY 4.0, https://www.peppercarrot.com), as a CBZ with
 ComicInfo.xml. Pages are downloaded at build time, never committed.
 usage: make-sample-cbz.py OUT_LIBRARY_DIR [episode]"""

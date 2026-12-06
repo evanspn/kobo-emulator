@@ -13,7 +13,14 @@ Device profile: **Kobo Libra Colour** (monza, MediaTek MT8113T), firmware **4.46
 
 - Docker with a Linux VM: Docker Desktop, colima, or native Linux. Apple Silicon and
   x86_64 both work; armv7 code runs under qemu-user.
-- `python3`, `unzip`.
+- The repository checkout must be in a folder the Docker VM shares with the host,
+  because `kobo-emu` bind-mounts the repo's `.build/` into the container. colima shares
+  `$HOME` by default; Docker Desktop shares `/Users` on macOS.
+- `bash` (macOS's bash 3.2 is fine), `python3`, `unzip`, and `shasum` or `sha256sum`.
+- Network access during setup: Docker Hub images `tonistiigi/binfmt` and
+  `debian:bookworm`, and `download.qemu.org` (the QEMU source, checked against a pinned
+  sha256). `--sample` downloads from `peppercarrot.com` at start.
+- A few GB of free disk for the QEMU build.
 - Your own copy of the firmware zip `kobo-update-4.46.23852.zip`
   (sha256 `3cf68dbae177c5402b5d2f033d0de1caf7aa30282e0d4f26972a04388e0f8791`).
   It is Kobo's software and is not redistributed here. The community index at
@@ -26,11 +33,18 @@ Device profile: **Kobo Libra Colour** (monza, MediaTek MT8113T), firmware **4.46
 ```
 
 This step:
-- installs arm binfmt in the Docker VM;
-- imports the firmware's `KoboRoot.tgz` as the image `kobo-libra-colour:4.46`, adding the
-  soname links that live on the device's base partition;
+- installs arm binfmt in the Docker VM (every run; it is idempotent, and the VM forgets
+  it on restart);
+- imports the firmware's `KoboRoot.tgz` as the image `kobo-libra-colour:4.46-base`, then
+  builds `kobo-libra-colour:4.46` on top of it, adding the soname links that live on the
+  device's base partition;
 - builds `.build/qemu-arm-fakedev`: QEMU 8.2 linux-user plus
   [`qemu-fakedev/fakedev.c.inc`](qemu-fakedev/fakedev.c.inc). This takes a few minutes.
+
+Re-running `setup.sh` skips finished steps. To rebuild QEMU after editing
+`fakedev.c.inc`, delete `.build/qemu-arm-fakedev` and run it again. To remove everything,
+delete `.build/` and both images (`docker rmi kobo-libra-colour:4.46 kobo-libra-colour:4.46-base`,
+or the `KOBO_IMAGE` tag you used and its `-base`).
 
 ## Use
 
@@ -42,7 +56,14 @@ This step:
 ./kobo-emu exec 'ls /mnt/onboard'
 ./kobo-emu log
 ./kobo-emu stop
+./kobo-emu help
 ```
+
+Options go before positional arguments: `./kobo-emu start --name a --env K=V ./myapp ...`,
+`./kobo-emu tap --name a 632 840` (or `./kobo-emu --name a tap 632 840`). Option parsing
+stops at the first non-option, so everything from `PROGRAM` on is passed to the program
+untouched, including flags such as `--env` or `--name`. `--` also ends the options, for a
+program whose name starts with `-`.
 
 - `--onboard DIR` copies your own files to `/mnt/onboard`, the user storage partition.
 - `--sample DIR` adds a real comic: *Pepper&Carrot* episode 1 by David Revoy, CC BY 4.0,
@@ -51,8 +72,19 @@ This step:
   `PLATFORM=mt8113t-ntx` are set the way the device sets them.
 - `--name N` runs several devices side by side.
 
-Paths given to `start` are copied in, never bind-mounted. Docker VMs often share only
-some host folders, so a bind mount of an unshared path comes up empty.
+The paths you give to `start` (`PROGRAM`, `--onboard DIR`) are copied into the repo's
+`.build/work/`, so they can live anywhere. Only the repo's own `.build/` is bind-mounted,
+which is why the checkout must be in a folder the Docker VM shares (see Requirements); an
+unshared path would mount as an empty directory.
+
+### Environment variables
+
+| Variable | Used by | Default | Meaning |
+| --- | --- | --- | --- |
+| `KOBO_IMAGE` | `setup.sh`, `kobo-emu` | `kobo-libra-colour:4.46` | Device image tag. Setup also creates `$KOBO_IMAGE-base`. |
+| `KOBO_FIRMWARE` | `setup.sh` | none | Firmware zip path, when not given as the argument. |
+| `KOBO_EMU_OUT` | `kobo-emu` | `.build/out/NAME` | Where frames land (`fb0.raw`, `fb0.seq`). |
+| `KOBO_EMU_SCREEN` | `kobo-emu` | the Herdr panel's `screen.png`, if installed | Publish every frame as this PNG. Set it empty to turn publishing off. |
 
 ## Herdr panel
 
@@ -60,7 +92,9 @@ some host folders, so a bind mount of an unshared path comes up empty.
 herdr/install.sh
 ```
 
-This installs the `kobo-screen` mod. `kobo-emu` then publishes every e-ink update to
+This installs the `kobo-screen` mod into `~/.config/herdr-app/mods/kobo-screen`. That
+location is fixed: the panel reads its screen image from there, so the install script and
+`kobo-emu` always use it. `kobo-emu` then publishes every e-ink update to
 it, and the panel shows the screen, the running device and its log. Add the panel to a
 layout as a block whose mod is `kobo-screen`, for example in a layout's panel stack next
 to `files` and `changes`. Clone your layout first with `herdr-app do layout.clone`.
@@ -70,7 +104,9 @@ To give it a toggle button in the top right next to Files/Changes, clone the
 panels. Use the clone as your layout's tabs block.
 
 Set `KOBO_EMU_SCREEN=` (empty) to skip publishing, or set it to any PNG path to publish
-somewhere else.
+somewhere else. The publisher is a small background process per device; it stops with
+`kobo-emu stop`, and on its own within a few seconds when the container is removed some
+other way (such as the panel's Stop button).
 
 ## How it works
 

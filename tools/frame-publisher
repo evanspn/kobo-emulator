@@ -1,8 +1,15 @@
 #!/bin/sh
-# frame-publisher OUT_DIR PNG: convert OUT_DIR/fb0.raw to PNG each time fb0.seq changes.
-# kobo-emu runs one per device when a screen PNG target is configured (the Herdr panel).
-D="$(cd "$(dirname "$0")" && pwd)"; OUT=$1; PNG=$2; last=""
+# frame-publisher CONTAINER OUT_DIR PNG: convert OUT_DIR/fb0.raw to PNG each time fb0.seq
+# changes. kobo-emu runs one per device when a screen PNG target is configured (the Herdr
+# panel). It exits on its own once CONTAINER no longer exists (e.g. removed with
+# `docker rm -f` from the Herdr panel's Stop button), checked every few seconds.
+[ $# -eq 3 ] || { echo "usage: frame-publisher CONTAINER OUT_DIR PNG" >&2; exit 1; }
+D="$(cd "$(dirname "$0")" && pwd)"; NAME=$1; OUT=$2; PNG=$3; last=""; n=0
 while sleep 0.5; do
+  n=$((n + 1))
+  if [ "$n" -ge 6 ]; then
+    n=0; docker inspect "$NAME" >/dev/null 2>&1 || exit 0
+  fi
   cur=$(cat "$OUT/fb0.seq" 2>/dev/null) || continue
   [ "$cur" = "$last" ] && continue; last=$cur
   set -- $cur

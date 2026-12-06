@@ -6,7 +6,7 @@
  *                                 (1264x1680, 32bpp RGBA) and accept the MTK
  *                                 hwtcon ioctls ('F' 0x2e update, 0x2f, 0x37...);
  *                                 each update copies the fb to $QEMU_FAKEFB_OUT/fb0.raw
- *                                 and bumps fb0.seq (same files fbshim writes).
+ *                                 and bumps fb0.seq.
  *   QEMU_FAKEINPUT=/dev/input/event1  a FIFO; we answer the evdev capability
  *                                 ioctls as a multitouch panel (EVIOCGBIT/EVIOCGABS),
  *                                 reads are raw 32-bit input_event structs. */
