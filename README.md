@@ -14,12 +14,13 @@ Device profile: **Kobo Libra Colour** (monza, MediaTek MT8113T), firmware **4.46
 - Docker with a Linux VM: Docker Desktop, colima, or native Linux. Apple Silicon and
   x86_64 both work; armv7 code runs under qemu-user.
 - The repository checkout must be in a folder the Docker VM shares with the host,
-  because `kobo-emu` bind-mounts the repo's `.build/` into the container. colima shares
+  because `kobo-emu` bind-mounts folders under the repo's `.build/` into the container. colima shares
   `$HOME` by default; Docker Desktop shares `/Users` on macOS.
 - `bash` (macOS's bash 3.2 is fine), `python3`, `unzip`, and `shasum` or `sha256sum`.
 - Network access during setup: Docker Hub images `tonistiigi/binfmt` and
-  `debian:bookworm`, and `download.qemu.org` (the QEMU source, checked against a pinned
-  sha256). `--sample` downloads from `peppercarrot.com` at start.
+  `debian:bookworm` (both pinned by digest in `setup.sh` and `qemu-fakedev/build.sh`),
+  and `download.qemu.org` (the QEMU source, checked against a pinned sha256). `--sample`
+  downloads from `peppercarrot.com` on first use and caches the pages in `.build/cache/`.
 - A few GB of free disk for the QEMU build.
 - Your own copy of the firmware zip `kobo-update-4.46.23852.zip`
   (sha256 `3cf68dbae177c5402b5d2f033d0de1caf7aa30282e0d4f26972a04388e0f8791`).
@@ -33,16 +34,18 @@ Device profile: **Kobo Libra Colour** (monza, MediaTek MT8113T), firmware **4.46
 ```
 
 This step:
-- installs arm binfmt in the Docker VM (every run; it is idempotent, and the VM forgets
-  it on restart);
+- checks that the Docker VM runs arm binaries. If not, it runs `tonistiigi/binfmt` as a
+  **privileged** container, which registers qemu-arm as a binfmt_misc handler in the
+  Docker VM's kernel (system-wide in that VM; the VM forgets it on restart, so re-run
+  `setup.sh` then);
 - imports the firmware's `KoboRoot.tgz` as the image `kobo-libra-colour:4.46-base`, then
   builds `kobo-libra-colour:4.46` on top of it, adding the soname links that live on the
   device's base partition;
-- builds `.build/qemu-arm-fakedev`: QEMU 8.2 linux-user plus
+- builds `.build/qemu/qemu-arm-fakedev`: QEMU 8.2 linux-user plus
   [`qemu-fakedev/fakedev.c.inc`](qemu-fakedev/fakedev.c.inc). This takes a few minutes.
 
 Re-running `setup.sh` skips finished steps. To rebuild QEMU after editing
-`fakedev.c.inc`, delete `.build/qemu-arm-fakedev` and run it again. To remove everything,
+`fakedev.c.inc`, delete `.build/qemu/qemu-arm-fakedev` and run it again. To remove everything,
 delete `.build/` and both images (`docker rmi kobo-libra-colour:4.46 kobo-libra-colour:4.46-base`,
 or the `KOBO_IMAGE` tag you used and its `-base`).
 
@@ -53,7 +56,7 @@ or the `KOBO_IMAGE` tag you used and its `-base`).
 ./kobo-emu tap 632 840          # portrait pixels (1264x1680); prints "frame N" or "no new frame"
 ./kobo-emu swipe 1000 840 200 840
 ./kobo-emu shot screen.png
-./kobo-emu exec 'ls /mnt/onboard'
+./kobo-emu exec 'ls /mnt/onboard'   # all args are joined into one shell command line
 ./kobo-emu log
 ./kobo-emu stop
 ./kobo-emu help
@@ -66,14 +69,19 @@ untouched, including flags such as `--env` or `--name`. `--` also ends the optio
 program whose name starts with `-`.
 
 - `--onboard DIR` copies your own files to `/mnt/onboard`, the user storage partition.
-- `--sample DIR` adds a real comic: *Pepper&Carrot* episode 1 by David Revoy, CC BY 4.0,
-  downloaded at start.
+- `--sample DIR` adds a real comic at `/mnt/onboard/DIR` (relative, no `..`):
+  *Pepper&Carrot* episode 1 by David Revoy, CC BY 4.0, downloaded on first use and cached
+  in `.build/cache/sample/`.
 - `--env K=V` passes environment variables. `PRODUCT=monza` and
   `PLATFORM=mt8113t-ntx` are set the way the device sets them.
-- `--name N` runs several devices side by side.
+- `--name N` runs several devices side by side. `N` is a Docker container name
+  (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`). `kobo-emu` only starts over, stops or drives
+  containers it created (label `kobo-emu=1`) and refuses a same-named container that
+  lacks the label.
 
 The paths you give to `start` (`PROGRAM`, `--onboard DIR`) are copied into the repo's
-`.build/work/`, so they can live anywhere. Only the repo's own `.build/` is bind-mounted,
+`.build/work/`, so they can live anywhere. Only folders under the repo's own `.build/`
+are bind-mounted (`qemu/` read-only, the device's `work/NAME/` copies and `out/NAME/`),
 which is why the checkout must be in a folder the Docker VM shares (see Requirements); an
 unshared path would mount as an empty directory.
 

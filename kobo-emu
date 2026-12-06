@@ -8,17 +8,22 @@
 #
 #   kobo-emu start [opts] [--] PROGRAM [ARGS...]   run an armv7 program (static or linked
 #                                             against the firmware's libs); copied to /app
-#       --name NAME      container name (default kobo-emu); every command takes --name
+#       --name NAME      container name (default kobo-emu); every command takes --name.
+#                        Letters, digits, _ . - ; starts with a letter or digit.
 #       --onboard DIR    copy DIR's contents into /mnt/onboard (the user storage partition)
 #       --sample DIR     put a real CC BY sample comic (Pepper&Carrot ep. 1) at /mnt/onboard/DIR
+#                        (DIR is relative to /mnt/onboard; pages are cached in .build/cache)
 #       --env K=V        extra environment (repeatable)
 #   kobo-emu [--name N] tap X Y         tap a portrait screen pixel (1264x1680); waits for a frame
 #   kobo-emu [--name N] swipe X1 Y1 X2 Y2
 #   kobo-emu [--name N] shot OUT.png    current screen as PNG
 #   kobo-emu [--name N] frame           current frame number (0 = nothing drawn yet)
-#   kobo-emu [--name N] exec CMD...     run a shell command inside the device
+#   kobo-emu [--name N] exec CMD...     run a shell command inside the device (all args are
+#                                       joined with spaces into one `sh -c` command line)
 #   kobo-emu [--name N] log | stop
 #   (the command may also come first: kobo-emu tap --name N X Y)
+# Commands only act on containers kobo-emu created (label kobo-emu=1); a same-named
+# container without that label is left alone.
 # Env: KOBO_IMAGE=tag       device image (default kobo-libra-colour:4.46)
 #      KOBO_EMU_OUT=dir     where frames land (fb0.raw + fb0.seq); default .build/out/NAME
 #      KOBO_EMU_SCREEN=png  also publish every frame as this PNG. Defaults to the Herdr
@@ -52,33 +57,68 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] && ARGS=("$@")
 NARGS=${#ARGS[@]}
+# NAME becomes a path component under .build/ (and is removed with rm -rf), so it must be
+# a plain Docker container name: [a-zA-Z0-9][a-zA-Z0-9_.-]*, never "." / ".." or a path.
+ALNUM=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+valid_name() {
+  case $1 in ''|.|..|*/*) return 1;; esac
+  case ${1:0:1} in [$ALNUM]) ;; *) return 1;; esac
+  case $1 in *[!${ALNUM}_.-]*) return 1;; esac
+}
+valid_name "$NAME" || usage "[--name NAME] COMMAND ...   (NAME: [a-zA-Z0-9][a-zA-Z0-9_.-]*, got '$NAME')"
+# --sample is a folder inside /mnt/onboard: relative, no ".." components.
+case /$SAMPLE/ in */../*) usage "start --sample DIR   (DIR is relative to /mnt/onboard, without ..)";; esac
+case $SAMPLE in /*) usage "start --sample DIR   (DIR is relative to /mnt/onboard, without ..)";; esac
 isnum() { case $1 in ''|*[!0-9]*) return 1;; esac; }
 nums() { for v in ${ARGS[@]+"${ARGS[@]}"}; do isnum "$v" || return 1; done; }
+QEMU="$D/.build/qemu"
 OUT=${KOBO_EMU_OUT:-$D/.build/out/$NAME}; W="$D/.build/work/$NAME"; mkdir -p "$OUT"
 HERDR_PNG=$HOME/.config/herdr-app/mods/kobo-screen/screen.png
 SCREEN=${KOBO_EMU_SCREEN-$( [ -d "$(dirname "$HERDR_PNG")" ] && echo "$HERDR_PNG" )}
 mkdir -p "$D/.build/work"; PUB="$D/.build/work/$NAME.publisher.pid"
-stop_publisher() { [ -f "$PUB" ] && kill "$(cat "$PUB")" 2>/dev/null; rm -f "$PUB"; }
+# Kill the recorded publisher only if that PID still is a frame-publisher (PIDs get reused).
+stop_publisher() {
+  local pid
+  if [ -f "$PUB" ]; then
+    pid=$(cat "$PUB" 2>/dev/null || true)
+    if isnum "$pid"; then
+      case $(ps -p "$pid" -o args= 2>/dev/null || true) in
+        *frame-publisher*) kill "$pid" 2>/dev/null || true;;
+      esac
+    fi
+    rm -f "$PUB"
+  fi
+}
+# Succeeds if container NAME exists and kobo-emu created it (label kobo-emu=1), fails if
+# there is no such container, and refuses (exit 1) a same-named container of someone else.
+ours() {
+  local l
+  l=$(docker container inspect -f '{{index .Config.Labels "kobo-emu"}}' "$NAME" 2>/dev/null) || return 1
+  [ "$l" = 1 ] && return 0
+  echo "kobo-emu: container $NAME exists but kobo-emu did not create it (no label kobo-emu=1); leaving it alone" >&2
+  exit 1
+}
+running() { ours && [ "$(docker container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; }
 seq_now() { cut -d' ' -f1 "$OUT/fb0.seq" 2>/dev/null || echo 0; }
 wait_frame() {
   local i=0; until [ "$(seq_now)" != "$1" ] || [ $i -ge "${2:-30}" ]; do sleep 1; i=$((i+1)); done
   if [ "$(seq_now)" != "$1" ]; then echo "frame $(seq_now)"; else echo "no new frame after ${2:-30}s"; fi; }
 case $cmd in
 start)
-  [ -x "$D/.build/qemu-arm-fakedev" ] && docker image inspect "$IMG" >/dev/null 2>&1 || { echo "run $D/setup.sh first"; exit 1; }
+  [ -x "$QEMU/qemu-arm-fakedev" ] && docker image inspect "$IMG" >/dev/null 2>&1 || { echo "run $D/setup.sh first"; exit 1; }
   [ "$NARGS" -gt 0 ] && [ -f "${ARGS[0]}" ] || usage "start [opts] [--] PROGRAM [ARGS...]   (PROGRAM must be a file)"
   PARGS=(); [ "$NARGS" -gt 1 ] && PARGS=("${ARGS[@]:1}")
   PROG=$(cd "$(dirname "${ARGS[0]}")" && pwd)/$(basename "${ARGS[0]}")
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  if ours; then docker rm -f "$NAME" >/dev/null 2>&1 || true; fi
   # Copy rather than bind-mount: Docker VMs (colima, Docker Desktop) often share only
   # some host folders, and an unshared path mounts as an empty directory.
-  rm -rf "$W"; mkdir -p "$W/onboard" "$W/app"; cp "$PROG" "$W/app/"
+  rm -rf "${D:?}/.build/work/${NAME:?}"; mkdir -p "$W/onboard" "$W/app"; cp "$PROG" "$W/app/"
   [ -n "$ONBOARD" ] && cp -R "$ONBOARD"/. "$W/onboard/"
-  [ -n "$SAMPLE" ] && python3 -I "$D/tools/make-sample-cbz.py" "$W/onboard/$SAMPLE" >/dev/null
+  [ -n "$SAMPLE" ] && python3 -I "$D/tools/make-sample-cbz.py" "$W/onboard/$SAMPLE" 1 "$D/.build/cache/sample" >/dev/null
   rm -f "$OUT/fb0.raw" "$OUT/fb0.seq"
   stop_publisher
   docker run -d --name "$NAME" --label kobo-emu=1 --platform linux/arm/v7 ${ENVS[@]+"${ENVS[@]}"} \
-    -v "$W/app":/app:ro -v "$W/onboard":/seed:ro -v "$D/.build":/qemu:ro -v "$OUT":/out \
+    -v "$W/app":/app:ro -v "$W/onboard":/seed:ro -v "$QEMU":/qemu:ro -v "$OUT":/out \
     "$IMG" /bin/busybox sh -c '
       mkdir -p /tmp /dev/input /mnt/onboard && cp -r /seed/. /mnt/onboard/
       dd if=/dev/zero of=/dev/fb0 bs=1264 count=6720 2>/dev/null
@@ -91,13 +131,13 @@ start)
   # The publisher exits by itself once the container is gone (e.g. the Herdr panel's Stop).
   if [ -n "$SCREEN" ]; then nohup "$D/tools/frame-publisher" "$NAME" "$OUT" "$SCREEN" >/dev/null 2>&1 & echo $! > "$PUB"; fi
   r=$(wait_frame 0 120)
-  if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ]; then
+  if [ "$(docker container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ]; then
     echo "$NAME exited:"; docker logs "$NAME" 2>&1 | tail -20; exit 1; fi
   echo "started $NAME; first $r";;
 tap|swipe)
   if [ "$cmd" = tap ]; then n=2 u="tap X Y"; else n=4 u="swipe X1 Y1 X2 Y2"; fi
   [ "$NARGS" -eq $n ] && nums || usage "[--name N] $u   (portrait pixels, 1264x1680)"
-  [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ] || { echo "$NAME is not running"; exit 1; }
+  running || { echo "$NAME is not running"; exit 1; }
   s=$(seq_now)
   python3 -I "$D/tools/touch-events.py" "$cmd" "${ARGS[@]}" | docker exec -i "$NAME" /bin/busybox sh -c 'cat > /dev/input/event1'
   wait_frame "$s";;
@@ -107,10 +147,11 @@ shot)
   python3 -I "$D/tools/fb2png.py" "$OUT/fb0.raw" "${ARGS[0]}" 1264 1680 0 && echo "${ARGS[0]}";;
 frame) seq_now;;
 exec)
-  [ "$NARGS" -gt 0 ] || usage "[--name N] exec CMD..."
+  [ "$NARGS" -gt 0 ] || usage "[--name N] exec CMD...   (args are joined into one shell command)"
+  running || { echo "$NAME is not running"; exit 1; }
   docker exec "$NAME" /bin/busybox sh -c "${ARGS[*]}";;
-log) docker logs "$NAME" 2>&1 | tail -40;;
-stop) docker rm -f "$NAME" >/dev/null 2>&1; stop_publisher; echo stopped;;
+log) ours || { echo "no container $NAME" >&2; exit 1; }; docker logs "$NAME" 2>&1 | tail -40;;
+stop) if ours; then docker rm -f "$NAME" >/dev/null 2>&1 || true; fi; stop_publisher; echo stopped;;
 help|"") show_help;;
 *) echo "kobo-emu: unknown command $cmd (see kobo-emu help)" >&2; exit 1;;
 esac

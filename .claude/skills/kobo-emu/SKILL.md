@@ -5,9 +5,11 @@ description: Run a Kobo program in the emulated Kobo Libra Colour (real firmware
 
 # Driving the emulated Kobo
 
-1. **Setup, once per machine.** If `.build/qemu-arm-fakedev` is missing or
+1. **Setup, once per machine.** If `.build/qemu/qemu-arm-fakedev` is missing or
    `docker image inspect "${KOBO_IMAGE:-kobo-libra-colour:4.46}"` fails, run
-   `./setup.sh <firmware zip>`.
+   `./setup.sh <firmware zip>`. Tell the user before you run it: it pulls Docker images,
+   builds QEMU for a few minutes, and may run a privileged container that registers
+   qemu-arm in the Docker VM's kernel.
    With no firmware zip available, stop and ask the user for its path. Never download
    Kobo firmware into a repo or commit it.
 2. **Start.** Run `./kobo-emu start [--name N] [--sample DIR | --onboard DIR] [--env K=V] PROGRAM ARGS...`

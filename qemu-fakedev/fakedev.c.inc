@@ -6,11 +6,12 @@
  *                                 (1264x1680, 32bpp RGBA) and accept the MTK
  *                                 hwtcon ioctls ('F' 0x2e update, 0x2f, 0x37...);
  *                                 each update copies the fb to $QEMU_FAKEFB_OUT/fb0.raw
- *                                 and bumps fb0.seq.
+ *                                 and then bumps fb0.seq (both written via tmp+rename).
  *   QEMU_FAKEINPUT=/dev/input/event1  a FIFO; we answer the evdev capability
  *                                 ioctls as a multitouch panel (EVIOCGBIT/EVIOCGABS),
  *                                 reads are raw 32-bit input_event structs. */
 #include <linux/fb.h>
+#include <pthread.h>
 
 #define FAKE_W 1264
 #define FAKE_H 1680
@@ -50,14 +51,39 @@ static int fake_put(abi_long arg, const void *src, size_t len)
     return 0;
 }
 
+/* Write len bytes of buf to dir/name atomically (tmp file + rename). 0 on success. */
+static int fake_write_file(const char *dir, const char *name, const void *buf, size_t len)
+{
+    char tmp[512], dst[512];
+    if (snprintf(tmp, sizeof tmp, "%s/%s.tmp", dir, name) >= (int)sizeof tmp ||
+        snprintf(dst, sizeof dst, "%s/%s", dir, name) >= (int)sizeof dst) {
+        return -1;
+    }
+    FILE *o = fopen(tmp, "wb");
+    if (!o) {
+        return -1;
+    }
+    int bad = fwrite(buf, 1, len, o) != len;
+    bad |= fclose(o) != 0;
+    if (bad || rename(tmp, dst) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* QEMU linux-user runs one host thread per guest thread, so updates can race. */
+static pthread_mutex_t fake_dump_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void fake_dump(void)
 {
     const char *fb = getenv("QEMU_FAKEFB"), *out = getenv("QEMU_FAKEFB_OUT");
-    if (!out) {
+    if (!fb || !out) {
         return;
     }
     size_t len = (size_t)FAKE_W * FAKE_H * 4;
-    char *buf = g_malloc(len), tmp[512], dst[512];
+    pthread_mutex_lock(&fake_dump_lock);
+    char *buf = g_malloc(len);
     int in = open(fb, O_RDONLY);
     if (in >= 0) {
         size_t got = 0;
@@ -66,22 +92,17 @@ static void fake_dump(void)
             got += r;
         }
         close(in);
-        snprintf(tmp, sizeof tmp, "%s/fb0.raw.tmp", out);
-        snprintf(dst, sizeof dst, "%s/fb0.raw", out);
-        FILE *o = fopen(tmp, "wb");
-        if (o) {
-            fwrite(buf, 1, got, o);
-            fclose(o);
-            rename(tmp, dst);
-            snprintf(dst, sizeof dst, "%s/fb0.seq", out);
-            FILE *s = fopen(dst, "w");
-            if (s) {
-                fprintf(s, "%lu %u %u 32\n", ++fake_seq, FAKE_W, FAKE_H);
-                fclose(s);
+        /* fb0.seq is only bumped once fb0.raw is fully in place. */
+        if (fake_write_file(out, "fb0.raw", buf, got) == 0) {
+            char seq[64];
+            int n = snprintf(seq, sizeof seq, "%lu %u %u 32\n", fake_seq + 1, FAKE_W, FAKE_H);
+            if (fake_write_file(out, "fb0.seq", seq, n) == 0) {
+                fake_seq++;
             }
         }
     }
     g_free(buf);
+    pthread_mutex_unlock(&fake_dump_lock);
 }
 
 static void fake_set_bit(uint8_t *b, size_t len, unsigned bit)

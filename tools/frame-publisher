@@ -3,15 +3,16 @@
 # changes. kobo-emu runs one per device when a screen PNG target is configured (the Herdr
 # panel). It exits on its own once CONTAINER no longer exists (e.g. removed with
 # `docker rm -f` from the Herdr panel's Stop button), checked every few seconds.
+set -f
 [ $# -eq 3 ] || { echo "usage: frame-publisher CONTAINER OUT_DIR PNG" >&2; exit 1; }
 D="$(cd "$(dirname "$0")" && pwd)"; NAME=$1; OUT=$2; PNG=$3; last=""; n=0
 while sleep 0.5; do
   n=$((n + 1))
   if [ "$n" -ge 6 ]; then
-    n=0; docker inspect "$NAME" >/dev/null 2>&1 || exit 0
+    n=0; docker container inspect "$NAME" >/dev/null 2>&1 || exit 0
   fi
   cur=$(cat "$OUT/fb0.seq" 2>/dev/null) || continue
   [ "$cur" = "$last" ] && continue; last=$cur
-  set -- $cur
-  python3 -I "$D/fb2png.py" "$OUT/fb0.raw" "$PNG.tmp.png" "$2" "$3" 0 2>/dev/null && mv -f "$PNG.tmp.png" "$PNG"
+  # The panel size is fixed (as in `kobo-emu shot`); fb0.seq's W/H are not trusted.
+  python3 -I "$D/fb2png.py" "$OUT/fb0.raw" "$PNG.tmp.png" 1264 1680 0 2>/dev/null && mv -f "$PNG.tmp.png" "$PNG"
 done
