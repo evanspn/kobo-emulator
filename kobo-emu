@@ -21,6 +21,12 @@
 #   kobo-emu [--name N] exec CMD...     run a shell command inside the device (all args are
 #                                       joined with spaces into one `sh -c` command line)
 #   kobo-emu [--name N] log | stop
+#   kobo-emu [--name N] restart         start NAME again with the program, args and options
+#                                       of its last start (saved in .build/work/NAME.start)
+#   kobo-emu ls                         devices, one per line: NAME<TAB>STATE<TAB>DETAIL<TAB>
+#                                       RESTART. STATE is Docker's (running, exited, ...) or
+#                                       "stopped" for a removed device; RESTART is
+#                                       "restartable" when restart can (re)start it, else "-"
 #   (the command may also come first: kobo-emu tap --name N X Y)
 # Commands only act on containers kobo-emu created (label kobo-emu=1); a same-named
 # container without that label is left alone.
@@ -76,6 +82,7 @@ OUT=${KOBO_EMU_OUT:-$D/.build/out/$NAME}; W="$D/.build/work/$NAME"; mkdir -p "$O
 HERDR_PNG=$HOME/.config/herdr-app/mods/kobo-screen/screen.png
 SCREEN=${KOBO_EMU_SCREEN-$( [ -d "$(dirname "$HERDR_PNG")" ] && echo "$HERDR_PNG" )}
 mkdir -p "$D/.build/work"; PUB="$D/.build/work/$NAME.publisher.pid"
+START_FILE="$D/.build/work/$NAME.start"   # last start's options + PROGRAM + args, NUL-separated
 # Kill the recorded publisher only if that PID still is a frame-publisher (PIDs get reused).
 stop_publisher() {
   local pid
@@ -98,18 +105,45 @@ ours() {
   echo "kobo-emu: container $NAME exists but kobo-emu did not create it (no label kobo-emu=1); leaving it alone" >&2
   exit 1
 }
-running() { ours && [ "$(docker container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; }
+running() { ours && alive; }
+alive() { [ "$(docker container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; }
+# The program's exit status, from the line the container prints when it ends.
+prog_status() {
+  local s
+  s=$(docker logs --tail 20 "$NAME" 2>&1 | sed -n 's/^\[kobo-emu\] program exited with status \([0-9]*\).*/\1/p' | tail -1) || true
+  echo "${s:-?}"; }
 seq_now() { cut -d' ' -f1 "$OUT/fb0.seq" 2>/dev/null || echo 0; }
+# Wait (up to $2 s, default 30) for a frame after number $1. Fails if the device stops.
 wait_frame() {
-  local i=0; until [ "$(seq_now)" != "$1" ] || [ $i -ge "${2:-30}" ]; do sleep 1; i=$((i+1)); done
-  if [ "$(seq_now)" != "$1" ]; then echo "frame $(seq_now)"; else echo "no new frame after ${2:-30}s"; fi; }
+  local i=0
+  until [ "$(seq_now)" != "$1" ] || [ $i -ge "${2:-30}" ]; do
+    alive || break; sleep 1; i=$((i+1)); done
+  if [ "$(seq_now)" != "$1" ]; then echo "frame $(seq_now)"
+  elif ! alive; then echo "$NAME exited (status $(prog_status))"; return 1
+  else echo "no new frame after ${2:-30}s"; fi; }
 case $cmd in
 start)
   [ -x "$QEMU/qemu-arm-fakedev" ] && docker image inspect "$IMG" >/dev/null 2>&1 || { echo "run $D/setup.sh first"; exit 1; }
   [ "$NARGS" -gt 0 ] && [ -f "${ARGS[0]}" ] || usage "start [opts] [--] PROGRAM [ARGS...]   (PROGRAM must be a file)"
   PARGS=(); [ "$NARGS" -gt 1 ] && PARGS=("${ARGS[@]:1}")
   PROG=$(cd "$(dirname "${ARGS[0]}")" && pwd)/$(basename "${ARGS[0]}")
+  # One start per name at a time: two would share and wipe the same work folder.
+  LOCK="$D/.build/work/$NAME.lock"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    p=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if isnum "$p" && kill -0 "$p" 2>/dev/null; then echo "$NAME is already starting (pid $p)"; exit 1; fi
+    rm -rf "$LOCK"; mkdir "$LOCK"
+  fi
+  echo $$ > "$LOCK/pid"; trap 'rm -rf "$LOCK"' EXIT
   if ours; then docker rm -f "$NAME" >/dev/null 2>&1 || true; fi
+  # Save this invocation (absolute paths) for `restart`.
+  {
+    printf '%s\0' --name "$NAME"
+    if [ -n "$ONBOARD" ]; then printf '%s\0' --onboard "$(cd "$ONBOARD" && pwd)"; fi
+    if [ -n "$SAMPLE" ]; then printf '%s\0' --sample "$SAMPLE"; fi
+    i=1; while [ $i -lt ${#ENVS[@]} ]; do printf '%s\0' --env "${ENVS[$i]}"; i=$((i+2)); done
+    printf '%s\0' -- "$PROG" ${PARGS[@]+"${PARGS[@]}"}
+  } > "$START_FILE.tmp" && mv "$START_FILE.tmp" "$START_FILE"
   # Copy rather than bind-mount: Docker VMs (colima, Docker Desktop) often share only
   # some host folders, and an unshared path mounts as an empty directory.
   rm -rf "${D:?}/.build/work/${NAME:?}"; mkdir -p "$W/onboard" "$W/app"; cp "$PROG" "$W/app/"
@@ -128,11 +162,12 @@ start)
       export QEMU_FAKEFB=/dev/fb0 QEMU_FAKEINPUT=/dev/input/event1 QEMU_FAKEFB_OUT=/out
       /qemu/qemu-arm-fakedev "$@"
       echo "[kobo-emu] program exited with status $?"' sh "/app/$(basename "$PROG")" ${PARGS[@]+"${PARGS[@]}"} >/dev/null
-  # The publisher exits by itself once the container is gone (e.g. the Herdr panel's Stop).
+  # The publisher exits by itself once the container stops running (or is removed).
   if [ -n "$SCREEN" ]; then nohup "$D/tools/frame-publisher" "$NAME" "$OUT" "$SCREEN" >/dev/null 2>&1 & echo $! > "$PUB"; fi
-  r=$(wait_frame 0 120)
-  if [ "$(docker container inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != true ]; then
-    echo "$NAME exited:"; docker logs "$NAME" 2>&1 | tail -20; exit 1; fi
+  r=$(wait_frame 0 120) || true
+  if ! alive; then
+    echo "$NAME exited (status $(prog_status)) before it was up; log:"; docker logs "$NAME" 2>&1 | tail -20
+    echo "$NAME exited (status $(prog_status))"; exit 1; fi
   echo "started $NAME; first $r";;
 tap|swipe)
   if [ "$cmd" = tap ]; then n=2 u="tap X Y"; else n=4 u="swipe X1 Y1 X2 Y2"; fi
@@ -151,6 +186,22 @@ exec)
   running || { echo "$NAME is not running"; exit 1; }
   docker exec "$NAME" /bin/busybox sh -c "${ARGS[*]}";;
 log) ours || { echo "no container $NAME" >&2; exit 1; }; docker logs "$NAME" 2>&1 | tail -40;;
+restart)
+  [ "$NARGS" -eq 0 ] || usage "[--name N] restart"
+  [ -f "$START_FILE" ] || { echo "nothing to restart: $NAME was never started with kobo-emu start"; exit 1; }
+  R=(); while IFS= read -r -d '' a; do R+=("$a"); done < "$START_FILE"
+  exec "$src" start "${R[@]}";;
+ls)
+  {
+    docker ps -a --filter label=kobo-emu=1 --format '{{.Names}}\t{{.State}}\t{{.Status}}' 2>/dev/null || true
+    for f in "$D/.build/work"/*.start; do
+      [ -f "$f" ] || continue; n=$(basename "$f" .start)
+      printf '%s\tstopped\tremoved\n' "$n"
+    done
+  } | awk -F '\t' 'NF && !seen[$1]++' | while IFS=$'\t' read -r n st det; do
+    if [ -f "$D/.build/work/$n.start" ]; then r=restartable; else r=-; fi
+    printf '%s\t%s\t%s\t%s\n' "$n" "$st" "$det" "$r"
+  done;;
 stop) if ours; then docker rm -f "$NAME" >/dev/null 2>&1 || true; fi; stop_publisher; echo stopped;;
 help|"") show_help;;
 *) echo "kobo-emu: unknown command $cmd (see kobo-emu help)" >&2; exit 1;;

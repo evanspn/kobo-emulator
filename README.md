@@ -59,6 +59,8 @@ or the `KOBO_IMAGE` tag you used and its `-base`).
 ./kobo-emu exec 'ls /mnt/onboard'   # all args are joined into one shell command line
 ./kobo-emu log
 ./kobo-emu stop
+./kobo-emu restart              # start again with the last start's program, args and options
+./kobo-emu ls                   # devices: NAME, state, detail, restartable (tab-separated)
 ./kobo-emu help
 ```
 
@@ -84,6 +86,12 @@ The paths you give to `start` (`PROGRAM`, `--onboard DIR`) are copied into the r
 are bind-mounted (`qemu/` read-only, the device's `work/NAME/` copies and `out/NAME/`),
 which is why the checkout must be in a folder the Docker VM shares (see Requirements); an
 unshared path would mount as an empty directory.
+
+`start` saves its invocation (absolute paths, one NUL-separated argument each) to
+`.build/work/NAME.start`, which `restart` replays; `KOBO_*` variables come from the
+environment `restart` runs in. If the program exits before its first frame, `start`
+stops waiting, prints the exit status and the log, and fails. `tap` and `swipe` also fail
+when the device stops while they wait.
 
 ### Environment variables
 
@@ -113,8 +121,21 @@ panels. Use the clone as your layout's tabs block.
 
 Set `KOBO_EMU_SCREEN=` (empty) to skip publishing, or set it to any PNG path to publish
 somewhere else. The publisher is a small background process per device; it stops with
-`kobo-emu stop`, and on its own within a few seconds when the container is removed some
-other way (such as the panel's Stop button).
+`kobo-emu stop`, and on its own within a few seconds once the container is no longer
+running (it exited, or was removed some other way).
+
+### Interacting
+
+Click the screen in the panel to tap the device at that point; click and drag to swipe.
+Above the screen are Stop, Restart (Start for a stopped device `restart` can bring back),
+Screenshot (saves `.build/shots/NAME-TIMESTAMP.png`) and Debug (a longer, unfiltered
+log, the container's exit details, and a Frame # button). The status line shows each
+action's result. A device that has exited gets a red dot, its exit status and its log.
+With several devices, a selector picks the one the panel controls. The screen image is
+shared, though, so it shows whichever device drew last. The panel runs this checkout's
+`kobo-emu`, whose path `herdr/install.sh` records in the mod folder (`kobo-emu.path`), so
+re-run the install script after moving the checkout. There is no hardware power or home
+key: the fake input device only reports touch.
 
 ## How it works
 
