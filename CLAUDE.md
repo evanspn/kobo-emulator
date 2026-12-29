@@ -25,3 +25,14 @@ herdr/install.sh                                # optional: Herdr panel
   driver returns, and note any deliberate difference under README "Fidelity".
 - Don't overstate fidelity. A pass here says nothing about kernel, radio, power or
   panel behaviour.
+
+## Reviews and merges
+
+- `/code-review` reads `REVIEW.md` from the default branch. Update it in the PR
+  that changes a rule or fixes a bug it should have caught.
+- Merge once `/code-review` finds nothing important. There is no CI, so first run
+  `bash -n` on the changed shell scripts, `python3 -m py_compile` on the changed
+  tools, and `./kobo-emu start --sample Comics PROGRAM`, then `shot`, for a change
+  to what runs. If Docker or the firmware isn't there, say that part is untested.
+- Nothing deploys. After a merge, check that `main` holds the change and passes the
+  same checks. If it doesn't, revert first, then fix.
